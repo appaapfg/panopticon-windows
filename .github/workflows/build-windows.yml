@@ -2,11 +2,6 @@ name: Build Panopticon (Windows, CPU)
 
 on:
   workflow_dispatch:
-    inputs:
-      windowed:
-        description: "Hide the console window (leave false while testing)"
-        type: boolean
-        default: false
   push:
     tags:
       - "v*"
@@ -62,8 +57,8 @@ jobs:
         timeout-minutes: 60
         shell: pwsh
         run: |
-          $mode = if ("${{ inputs.windowed }}" -eq "true") { "--windowed" } else { "--console" }
-          $piArgs = @("--noconfirm", "--clean", "--onedir", $mode, "--name", "panop")
+          # --windowed: no console at startup. --splash: loading image shown while the exe starts.
+          $piArgs = @("--noconfirm", "--clean", "--onedir", "--windowed", "--splash", "images/splash.png", "--name", "panop")
 
           # Packages with data files, plugins or DLLs PyInstaller can miss
           foreach ($p in "ultralytics", "openvino", "onnxruntime", "clip") { $piArgs += @("--collect-all", $p) }
@@ -105,20 +100,25 @@ jobs:
             [pscustomobject]@{ Name = $_.Name; MB = [math]::Round((Get-ChildItem $_.FullName -Recurse -File | Measure-Object Length -Sum).Sum / 1MB) }
           } | Sort-Object MB -Descending | Select-Object -First 15 | Format-Table -AutoSize
 
-      # Starts the real exe with no display and checks it survives startup (imports, DLLs, config).
-      # It does NOT test detection on a model.
+      # Starts the real exe with no display and checks that the main window came up.
+      # A windowed exe that crashes can stay alive behind an error box, so "still running"
+      # is not enough. It does NOT test detection on a model.
       - name: Smoke test
         shell: pwsh
         run: |
           $env:QT_QPA_PLATFORM = "offscreen"
-          $p = Start-Process -FilePath "$PWD\dist\panop\panop.exe" -WorkingDirectory "$PWD\dist\panop" `
-                 -PassThru -RedirectStandardOutput smoke_out.txt -RedirectStandardError smoke_err.txt
-          Start-Sleep -Seconds 45
-          $exited = $p.HasExited
-          if (-not $exited) { Stop-Process -Id $p.Id -Force }
-          Get-Content smoke_out.txt, smoke_err.txt -ErrorAction SilentlyContinue
-          if ($exited) { Write-Host "App exited early with code $($p.ExitCode)"; exit 1 }
-          Write-Host "App was still running after 45s: startup OK"
+          $env:PANOPTICON_LOG_FILE = "$PWD\smoke_log.txt"
+          $p = Start-Process -FilePath "$PWD\dist\panop\panop.exe" -WorkingDirectory "$PWD\dist\panop" -PassThru
+          $started = $false
+          foreach ($i in 1..90) {
+            Start-Sleep -Seconds 2
+            if (Select-String -Path smoke_log.txt -Pattern "Panopticon started" -Quiet -ErrorAction SilentlyContinue) { $started = $true; break }
+            if ($p.HasExited) { break }
+          }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          Get-Content smoke_log.txt -ErrorAction SilentlyContinue
+          if (-not $started) { Write-Host "App did not finish starting"; exit 1 }
+          Write-Host "Startup OK"
 
       # GitHub's free artifact storage is only ~500 MB, so the build is published as a
       # Release instead (each file must stay under 2 GB).
@@ -130,16 +130,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem Panopticon-Windows.zip | Select-Object Name, @{n="MB";e={[math]::Round($_.Length/1MB)}}
 
+      # A v* tag publishes under that tag; a manual run makes a build-N prerelease.
       - name: Publish Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $tag = "build-${{ github.run_number }}"
-          gh release create $tag --title "Panopticon Windows build ${{ github.run_number }}" `
-            --notes "CPU build. Unzip and run panop.exe." --prerelease `
-            Panopticon-Windows.zip
+          $isTag = $env:GITHUB_REF_TYPE -eq "tag"
+          $tag = if ($isTag) { $env:GITHUB_REF_NAME } else { "build-${{ github.run_number }}" }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag Panopticon-Windows.zip --clobber
+          } else {
+            $ghArgs = @("release", "create", $tag, "Panopticon-Windows.zip", "--title", "Panopticon $tag", "--notes", "CPU build. Unzip and run panop.exe.")
+            if (-not $isTag) { $ghArgs += "--prerelease" }
+            gh @ghArgs
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload smoke-test logs
@@ -148,7 +154,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: smoke-logs
-          path: |
-            smoke_out.txt
-            smoke_err.txt
+          path: smoke_log.txt
           if-no-files-found: ignore
