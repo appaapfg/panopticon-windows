@@ -115,7 +115,7 @@ else:
     MODEL_DIRECTORY = os.path.join(user_data_dir(APP_NAME), "panopticon_models")
     os.makedirs(MODEL_DIRECTORY, exist_ok=True)
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 # Build id2label mapping from categories file
 id2label = {}
