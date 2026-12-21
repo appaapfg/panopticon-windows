@@ -7,11 +7,20 @@ This module initializes the main window, handles the application lifecycle,
 and coordinates video streaming, object detection, and UI updates.
 """
 import json
+import multiprocessing
 import os
 import sys
 import threading
 from collections import deque
 from datetime import datetime
+
+from panopticon.startup import install_log_capture, show_loading_screen
+
+LOADING_SCREEN = None
+if __name__ == "__main__":
+    multiprocessing.freeze_support()
+    install_log_capture()
+    _, LOADING_SCREEN = show_loading_screen()
 
 import cv2
 import numpy as np
@@ -31,6 +40,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from panopticon import console
 from panopticon.config import CATEGORIES_FILE, VERSION, SETTINGS_FILE
 import yaml
 from panopticon.draw import CategoryTraceAnnotator, draw_annotations_on_image
@@ -246,6 +256,12 @@ class PanopticonMainWindow(QMainWindow):
         self.ui_elements["show_right_pane_action"] = self.show_right_pane_action
         self.show_right_pane_action.toggled.connect(self._toggle_right_pane)
         self.show_right_pane_action.setShortcut("Ctrl+9")
+
+        self.show_console_action = view_menu.addAction("")
+        self.show_console_action.setCheckable(True)
+        self.show_console_action.setShortcut("Ctrl+L")
+        self.show_console_action.setVisible(console.is_supported())
+        self.show_console_action.toggled.connect(self._on_show_console_toggled)
         configure_menu.addSeparator()
 
         # Group: Tracking options
@@ -1033,6 +1049,7 @@ class PanopticonMainWindow(QMainWindow):
         self.ui_elements["show_labels_action"].setText(self.tr("draw_labels_action"))
         self.ui_elements["show_track_ids_action"].setText(self.tr("show_track_ids_action"))
         self.ui_elements["show_right_pane_action"].setText(self.tr("show_right_pane_action"))
+        self.show_console_action.setText(self.tr("show_console_action"))
         self.enable_tracking_action.setText(self.tr("enable_tracking_action"))
         self.draw_tracking_traces_action.setText(self.tr("draw_tracking_traces_action"))
         self.ui_elements["tracking_parameters_action"].setText(self.tr("configure_tracking_parameters_action"))
@@ -1083,6 +1100,7 @@ class PanopticonMainWindow(QMainWindow):
             self.video_stream_handler.disconnect()
         if self.frame_processing_timer.isActive():
             self.frame_processing_timer.stop()
+        console.hide_console()
         if self.detector_thread.isRunning():
             self.detector_thread.quit()
             self.detector_thread.wait()
@@ -1090,6 +1108,13 @@ class PanopticonMainWindow(QMainWindow):
 
     def _toggle_right_pane(self):
         self.button_pane_widget.setVisible(self.show_right_pane_action.isChecked())
+
+    def _on_show_console_toggled(self, visible: bool):
+        if not visible:
+            console.hide_console()
+        elif not console.show_console(self.tr("console_notice")):
+            self.show_console_action.setChecked(False)
+            self.status_bar.showMessage(self.tr("status_console_unavailable"), 5000)
 
     def _on_tracking_toggled(self, enabled: bool):
         """Handle tracking toggle callback.
@@ -1111,12 +1136,15 @@ class PanopticonMainWindow(QMainWindow):
 
 
 def main():
-    app = QApplication(sys.argv)
+    app = QApplication.instance() or QApplication(sys.argv)
     app.setWindowIcon(QIcon("images/pan_opticon_logo_transparent.png"))
 
     window = PanopticonMainWindow(app)
     app.setStyle("Windows")  # Apply style before showing
     window.show()
+    if LOADING_SCREEN is not None:
+        LOADING_SCREEN.finish(window)
+    print("Panopticon started")
     exit_code = app.exec()
 
     sys.exit(exit_code)
